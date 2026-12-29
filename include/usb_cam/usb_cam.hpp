@@ -116,6 +116,7 @@ typedef struct parameters_t
   int gain;
   int white_balance;
   int exposure;
+  int exposure_dynamic_framerate;
   int focus;
   bool auto_white_balance;
   bool autoexposure;
@@ -144,6 +145,7 @@ typedef struct parameters_t
     gain(-1),
     white_balance(-1),
     exposure(-1),
+    exposure_dynamic_framerate(-1),
     focus(-1),
     auto_white_balance(true),
     autoexposure(true),

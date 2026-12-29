@@ -93,6 +93,7 @@ UsbCamNode::UsbCamNode(const rclcpp::NodeOptions & node_options)
   this->declare_parameter("white_balance", 4000);
   this->declare_parameter("autoexposure", true);
   this->declare_parameter("exposure", 100);
+  this->declare_parameter("exposure_dynamic_framerate", -1); // 1 auto exposure can lower the framerate, 0 does not, -1 leaves alone
   this->declare_parameter("autofocus", false);
   this->declare_parameter("focus", -1);  // 0-255, -1 "leave alone"
   this->declare_parameter("skip_device_check", false);  // allow bypassing V4L2 device list check
@@ -269,7 +270,8 @@ void UsbCamNode::get_params()
       "camera_name", "camera_info_url", "frame_id", "framerate", "image_height", "image_width",
       "io_method", "pixel_format", "av_device_format", "video_device", "brightness", "contrast",
       "saturation", "sharpness", "gain", "auto_white_balance", "white_balance", "autoexposure",
-      "exposure", "autofocus", "focus", "skip_device_check", "buffer_count"
+      "exposure", "exposure_dynamic_framerate", "autofocus", "focus", "skip_device_check",
+      "buffer_count"
     }
   );
 
@@ -319,6 +321,8 @@ void UsbCamNode::assign_params(const std::vector<rclcpp::Parameter> & parameters
       m_parameters.autoexposure = parameter.as_bool();
     } else if (parameter.get_name() == "exposure") {
       m_parameters.exposure = parameter.as_int();
+    } else if (parameter.get_name() == "exposure_dynamic_framerate") {
+      m_parameters.exposure_dynamic_framerate = parameter.as_int();
     } else if (parameter.get_name() == "autofocus") {
       m_parameters.autofocus = parameter.as_bool();
     } else if (parameter.get_name() == "focus") {
@@ -396,6 +400,12 @@ void UsbCamNode::set_v4l2_params()
     set_ctrl({"exposure_time_absolute", "exposure_absolute"}, m_parameters.exposure);
   } else {
     set_ctrl({"auto_exposure", "exposure_auto"}, 3);
+  }
+
+  if (m_parameters.exposure_dynamic_framerate >= 0) {
+    set_ctrl(
+      {"exposure_dynamic_framerate", "exposure_auto_priority"},
+      m_parameters.exposure_dynamic_framerate);
   }
 
   // check auto focus

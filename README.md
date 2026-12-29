@@ -7,9 +7,10 @@ For ros1 documentation, see [the ROS wiki](http://ros.org/wiki/usb_cam).
 
 ## Changes on this branch
 
-Three fixes on top of `main`:
+Four changes on top of `main`:
 
 - **V4L2 control names for kernel >= 5.9.** Kernel 5.9 renamed several UVC controls (`exposure_auto` -> `auto_exposure`, `exposure_absolute` -> `exposure_time_absolute`, `white_balance_temperature_auto` -> `white_balance_automatic`, `focus_auto` -> `focus_automatic_continuous`). `set_v4l2_params()` silently failed with "unknown control" on modern kernels, so the `autoexposure`, `exposure`, `auto_white_balance` and `autofocus` parameters had no effect. Now tries the modern name first and falls back to the legacy one.
+- **New `exposure_dynamic_framerate` parameter.** `0` keeps auto exposure from lowering the framerate for more light, `1` allows it, and `-1` (the default) leaves the control alone. Falls back to its name before kernel 5.9, `exposure_auto_priority`.
 - **New `buffer_count` parameter.** The V4L2 buffer ring depth was hardcoded to 4; it is now a startup-only parameter (default 4, range 2..`VIDEO_MAX_FRAME`). A deeper ring adds no latency and raises tolerance to scheduling stalls before frames drop. If the driver grants fewer buffers than requested, the granted count is accepted with a warning instead of throwing.
 - **Epoch time shift recomputed per frame.** The `CLOCK_REALTIME - CLOCK_MONOTONIC` shift used to convert V4L2 buffer timestamps was computed once at construction, so NTP corrections after startup never reached image timestamps. It is now recomputed per frame (~6 us cost, two vDSO clock reads). Note that stamps are no longer guaranteed monotonic across a backwards step of the realtime clock. Removes the public `UsbCam::get_epoch_time_shift_us()` accessor.
 
