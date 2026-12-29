@@ -36,6 +36,18 @@
 
 const char BASE_TOPIC_NAME[] = "image_raw";
 
+namespace
+{
+// Allows qos_overrides.<topic>.<publisher|subscription>.* parameters to actually take
+// effect; without this, rclcpp never declares those parameters and they are silently ignored.
+rclcpp::PublisherOptions overridable_publisher_options()
+{
+  rclcpp::PublisherOptions options;
+  options.qos_overriding_options = rclcpp::QosOverridingOptions::with_default_policies();
+  return options;
+}
+}  // namespace
+
 namespace usb_cam
 {
 
@@ -46,7 +58,8 @@ UsbCamNode::UsbCamNode(const rclcpp::NodeOptions & node_options)
   m_compressed_img_msg(nullptr),
   m_image_publisher(std::make_shared<image_transport::CameraPublisher>(
       image_transport::create_camera_publisher(this, BASE_TOPIC_NAME,
-      rclcpp::QoS {100}.get_rmw_qos_profile()))),
+      rclcpp::QoS {100}.get_rmw_qos_profile(),
+      overridable_publisher_options()))),
   m_compressed_image_publisher(nullptr),
   m_compressed_cam_info_publisher(nullptr),
   m_parameters(),
@@ -84,6 +97,7 @@ UsbCamNode::UsbCamNode(const rclcpp::NodeOptions & node_options)
   this->declare_parameter("autofocus", false);
   this->declare_parameter("focus", -1);  // 0-255, -1 "leave alone"
   this->declare_parameter("skip_device_check", false);  // allow bypassing V4L2 device list check
+  this->declare_parameter("buffer_count", 4);  // V4L2 buffer ring depth, applied at startup only
 
   get_params();
   init();
@@ -189,10 +203,11 @@ void UsbCamNode::init()
     m_compressed_img_msg->header.frame_id = m_parameters.frame_id;
     m_compressed_image_publisher =
       this->create_publisher<sensor_msgs::msg::CompressedImage>(
-      std::string(BASE_TOPIC_NAME) + "/compressed", rclcpp::QoS(100));
+      std::string(BASE_TOPIC_NAME) + "/compressed", rclcpp::QoS(100),
+      overridable_publisher_options());
     m_compressed_cam_info_publisher =
       this->create_publisher<sensor_msgs::msg::CameraInfo>(
-      "camera_info", rclcpp::QoS(100));
+      "camera_info", rclcpp::QoS(100), overridable_publisher_options());
   }
 
   m_image_msg->header.frame_id = m_parameters.frame_id;
@@ -250,7 +265,7 @@ void UsbCamNode::get_params()
       "camera_name", "camera_info_url", "frame_id", "framerate", "image_height", "image_width",
       "io_method", "pixel_format", "av_device_format", "video_device", "brightness", "contrast",
       "saturation", "sharpness", "gain", "auto_white_balance", "white_balance", "autoexposure",
-      "exposure", "autofocus", "focus", "skip_device_check"
+      "exposure", "autofocus", "focus", "skip_device_check", "buffer_count"
     }
   );
 
@@ -306,6 +321,8 @@ void UsbCamNode::assign_params(const std::vector<rclcpp::Parameter> & parameters
       m_parameters.focus = parameter.as_int();
     } else if (parameter.get_name() == "skip_device_check") {
       m_parameters.skip_device_check = parameter.as_bool();
+    } else if (parameter.get_name() == "buffer_count") {
+      m_parameters.buffer_count = parameter.as_int();
     } else {
       RCLCPP_WARN(this->get_logger(), "Invalid parameter name: %s", parameter.get_name().c_str());
     }
@@ -342,37 +359,47 @@ void UsbCamNode::set_v4l2_params()
     m_camera->set_v4l_parameter("gain", m_parameters.gain);
   }
 
+  // Kernel >= 5.9 renamed several UVC auto controls (e.g. `exposure_auto` became
+  // `auto_exposure`); try the modern name first, then fall back to the legacy one.
+  // set_v4l_parameter returns 0 (false) on success.
+  auto set_ctrl = [this](const std::vector<std::string> & names, int value) {
+      for (const auto & name : names) {
+        if (!m_camera->set_v4l_parameter(name, value)) {
+          RCLCPP_INFO(this->get_logger(), "Setting '%s' to %d", name.c_str(), value);
+          return;
+        }
+      }
+      RCLCPP_WARN(
+        this->get_logger(), "Failed to set control '%s' under any known name",
+        names.front().c_str());
+    };
+
   // check auto white balance
   if (m_parameters.auto_white_balance) {
-    m_camera->set_v4l_parameter("white_balance_temperature_auto", 1);
-    RCLCPP_INFO(this->get_logger(), "Setting 'white_balance_temperature_auto' to %d", 1);
+    set_ctrl({"white_balance_automatic", "white_balance_temperature_auto"}, 1);
   } else {
     RCLCPP_INFO(this->get_logger(), "Setting 'white_balance' to %d", m_parameters.white_balance);
-    m_camera->set_v4l_parameter("white_balance_temperature_auto", 0);
+    set_ctrl({"white_balance_automatic", "white_balance_temperature_auto"}, 0);
     m_camera->set_v4l_parameter("white_balance_temperature", m_parameters.white_balance);
   }
 
   // check auto exposure
   if (!m_parameters.autoexposure) {
-    RCLCPP_INFO(this->get_logger(), "Setting 'exposure_auto' to %d", 1);
     RCLCPP_INFO(this->get_logger(), "Setting 'exposure' to %d", m_parameters.exposure);
     // turn down exposure control (from max of 3)
-    m_camera->set_v4l_parameter("exposure_auto", 1);
+    set_ctrl({"auto_exposure", "exposure_auto"}, 1);
     // change the exposure level
-    m_camera->set_v4l_parameter("exposure_absolute", m_parameters.exposure);
+    set_ctrl({"exposure_time_absolute", "exposure_absolute"}, m_parameters.exposure);
   } else {
-    RCLCPP_INFO(this->get_logger(), "Setting 'exposure_auto' to %d", 3);
-    m_camera->set_v4l_parameter("exposure_auto", 3);
+    set_ctrl({"auto_exposure", "exposure_auto"}, 3);
   }
 
   // check auto focus
   if (m_parameters.autofocus) {
     m_camera->set_auto_focus(1);
-    RCLCPP_INFO(this->get_logger(), "Setting 'focus_auto' to %d", 1);
-    m_camera->set_v4l_parameter("focus_auto", 1);
+    set_ctrl({"focus_automatic_continuous", "focus_auto"}, 1);
   } else {
-    RCLCPP_INFO(this->get_logger(), "Setting 'focus_auto' to %d", 0);
-    m_camera->set_v4l_parameter("focus_auto", 0);
+    set_ctrl({"focus_automatic_continuous", "focus_auto"}, 0);
     if (m_parameters.focus >= 0) {
       RCLCPP_INFO(this->get_logger(), "Setting 'focus_absolute' to %d", m_parameters.focus);
       m_camera->set_v4l_parameter("focus_absolute", m_parameters.focus);

@@ -60,8 +60,7 @@ using utils::io_method_t;
 UsbCam::UsbCam()
 : m_device_name(), m_io(io_method_t::IO_METHOD_MMAP), m_fd(-1),
   m_number_of_buffers(4), m_buffers(new usb_cam::utils::buffer[m_number_of_buffers]), m_image(),
-  m_is_capturing(false), m_framerate(0),
-  m_epoch_time_shift_us(usb_cam::utils::get_epoch_time_shift_us()), m_supported_formats()
+  m_is_capturing(false), m_framerate(0), m_supported_formats()
 {}
 
 UsbCam::~UsbCam()
@@ -130,8 +129,10 @@ void UsbCam::read_frame()
         }
       }
 
-      // Get timestamp from V4L2 image buffer
-      m_image.stamp = usb_cam::utils::calc_img_timestamp(buf.timestamp, m_epoch_time_shift_us);
+      // Get timestamp from V4L2 image buffer, converting the monotonic buffer time with a
+      // freshly computed epoch shift so wall-clock corrections (NTP) after startup are tracked
+      m_image.stamp = usb_cam::utils::calc_img_timestamp(
+        buf.timestamp, usb_cam::utils::get_epoch_time_shift_us());
 
       assert(buf.index < m_number_of_buffers);
       process_image(m_buffers[buf.index].start, m_image.data, buf.bytesused);
@@ -156,8 +157,10 @@ void UsbCam::read_frame()
         }
       }
 
-      // Get timestamp from V4L2 image buffer
-      m_image.stamp = usb_cam::utils::calc_img_timestamp(buf.timestamp, m_epoch_time_shift_us);
+      // Get timestamp from V4L2 image buffer, converting the monotonic buffer time with a
+      // freshly computed epoch shift so wall-clock corrections (NTP) after startup are tracked
+      m_image.stamp = usb_cam::utils::calc_img_timestamp(
+        buf.timestamp, usb_cam::utils::get_epoch_time_shift_us());
 
       for (i = 0; i < m_number_of_buffers; ++i) {
         if (buf.m.userptr == reinterpret_cast<uint64_t>(m_buffers[i].start) && \
@@ -301,7 +304,12 @@ void UsbCam::init_mmap()
   }
 
   if (req.count < m_number_of_buffers) {
-    throw std::overflow_error("Insufficient buffer memory on device");
+    if (req.count < 2) {
+      throw std::overflow_error("Insufficient buffer memory on device");
+    }
+    std::cerr << "Driver granted only " << req.count << " of " << m_number_of_buffers <<
+      " requested buffers" << std::endl;
+    m_number_of_buffers = req.count;
   }
 
   if (!m_buffers) {
@@ -524,6 +532,15 @@ void UsbCam::configure(
   m_image.set_bytes_per_line();
   m_image.set_size_in_bytes();
   m_framerate = set_frame_rate(parameters);
+
+  if (parameters.buffer_count < 2 || parameters.buffer_count > VIDEO_MAX_FRAME) {
+    throw std::invalid_argument(
+            "buffer_count must be between 2 and " + std::to_string(VIDEO_MAX_FRAME));
+  }
+  if (static_cast<unsigned int>(parameters.buffer_count) != m_number_of_buffers) {
+    m_number_of_buffers = parameters.buffer_count;
+    m_buffers.reset(new usb_cam::utils::buffer[m_number_of_buffers]);
+  }
 
   init_device();
 }
